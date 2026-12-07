@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -31,8 +32,16 @@ public:
     T &m_guarded;
 
   public:
-    explicit MutexGuard(std::mutex &mutex, T &guarded_t) noexcept
+    // Locks `mutex`. Throws std::system_error if locking fails.
+    explicit MutexGuard(std::mutex &mutex, T &guarded_t)
         : m_lock{mutex}, m_guarded{guarded_t} {}
+
+    // Takes over a `mutex` this thread has already locked (e.g. via
+    // try_lock()); unlocks it on destruction.
+    explicit MutexGuard(std::adopt_lock_t, std::mutex &mutex,
+                        T &guarded_t) noexcept
+        : m_lock{std::adopt_lock, mutex}, m_guarded{guarded_t} {}
+
     [[nodiscard]] constexpr auto &get() noexcept { return m_guarded; }
 
     // Destroys the guarded value and constructs a new one from `args`,
@@ -85,6 +94,17 @@ public:
 
   [[nodiscard]] constexpr MutexGuard lock() {
     return MutexGuard{m_mutex, m_owned};
+  }
+  // Returns a guard if the mutex was free, std::nullopt if it is held.
+  // Like std::mutex::try_lock, it may fail spuriously, and calling it from
+  // the thread that already holds a guard is undefined behaviour.
+  //
+  [[nodiscard]] std::optional<MutexGuard> try_lock() {
+    if (!m_mutex.try_lock()) {
+      return std::nullopt;
+    }
+    return std::optional<MutexGuard>{std::in_place, std::adopt_lock, m_mutex,
+                                     m_owned};
   }
 };
 

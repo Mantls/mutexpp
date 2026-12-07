@@ -6,6 +6,7 @@
 #include <chrono>
 #include <latch>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -399,6 +400,119 @@ TEST(MutexEmplaceTest, ConcurrentEmplaceIsAtomic) {
   }
 
   EXPECT_EQ(torn_reads, 0);
+}
+
+// ---- try_lock ------------------------------------------------------------
+
+static_assert(std::is_same_v<decltype(std::declval<IntMutex &>().try_lock()),
+                             std::optional<IntGuard>>);
+
+// Holds a guard on another thread until release(), so the test thread can
+// call try_lock() on a mutex owned by someone else (calling it from the
+// owning thread is undefined behaviour for std::mutex).
+template <typename T> class HeldElsewhere {
+public:
+  explicit HeldElsewhere(mutexp::Mutex<T> &m)
+      : m_thread{[this, &m] {
+          auto guard = m.lock();
+          m_locked.count_down();
+          m_release.wait();
+        }} {
+    m_locked.wait();
+  }
+  HeldElsewhere(const HeldElsewhere &) = delete;
+  HeldElsewhere &operator=(const HeldElsewhere &) = delete;
+  ~HeldElsewhere() { release_and_join(); }
+
+  // Returns once the other thread has dropped its guard.
+  void release_and_join() {
+    if (m_thread.joinable()) {
+      m_release.count_down();
+      m_thread.join();
+    }
+  }
+
+private:
+  std::latch m_locked{1};
+  std::latch m_release{1};
+  std::jthread m_thread; // declared last: starts after the latches exist
+};
+
+TEST(MutexTryLockTest, SucceedsWhenFree) {
+  mutexp::Mutex<int> guarded{std::in_place, 1};
+
+  auto guard = guarded.try_lock();
+  ASSERT_TRUE(guard.has_value());
+  EXPECT_EQ(guard->get(), 1);
+  guard->get() = 2;
+  guard.reset(); // unlocks
+
+  EXPECT_EQ(guarded.lock().get(), 2);
+}
+
+TEST(MutexTryLockTest, WorksInIfStatement) {
+  mutexp::Mutex<std::string> guarded{std::in_place, "hi"};
+  if (auto guard = guarded.try_lock()) {
+    guard->emplace(2u, 'x');
+  } else {
+    FAIL() << "try_lock on a free mutex failed";
+  }
+  EXPECT_EQ(guarded.lock().get(), "xx");
+}
+
+// If the adopted lock weren't released, the next lock() would deadlock.
+TEST(MutexTryLockTest, GuardUnlocksWhenDestroyed) {
+  mutexp::Mutex<int> guarded;
+  {
+    auto guard = guarded.try_lock();
+    ASSERT_TRUE(guard.has_value());
+  }
+  {
+    auto guard = guarded.lock();
+  }
+  EXPECT_TRUE(guarded.try_lock().has_value());
+}
+
+TEST(MutexTryLockTest, FailsWhileAnotherThreadHoldsGuard) {
+  mutexp::Mutex<int> guarded;
+  HeldElsewhere held{guarded};
+
+  EXPECT_FALSE(guarded.try_lock().has_value());
+  // A failed try_lock must not release the other thread's lock.
+  EXPECT_FALSE(guarded.try_lock().has_value());
+
+  held.release_and_join();
+  EXPECT_TRUE(guarded.try_lock().has_value());
+}
+
+// Threads only touch the plain int when try_lock succeeds: the total must
+// match the number of successes. Run under `tsan` to also catch races.
+TEST(MutexTryLockTest, ConcurrentTryLockIsMutuallyExclusive) {
+  constexpr uint16_t kThreads = 8;
+  constexpr uint16_t kAttempts = 20'000;
+
+  mutexp::Mutex<int> guarded;
+  std::atomic<unsigned> successes{0};
+  std::latch start{kThreads};
+  {
+    std::vector<std::jthread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&] {
+        unsigned mine = 0;
+        start.arrive_and_wait();
+        for (int i = 0; i < kAttempts; ++i) {
+          if (auto guard = guarded.try_lock()) {
+            ++guard->get();
+            ++mine;
+          }
+        }
+        successes += mine;
+      });
+    }
+  }
+
+  EXPECT_GT(successes, 0);
+  EXPECT_EQ(guarded.lock().get(), successes.load());
 }
 
 } // namespace
