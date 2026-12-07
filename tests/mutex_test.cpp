@@ -283,8 +283,8 @@ struct MayThrowPinned {
 template <typename M, typename... Args>
 concept CanEmplace = requires(M &m, Args... args) { m.emplace(args...); };
 
-static_assert(CanEmplace<mutexp::Mutex<Pinned>, int, const char *>);
-static_assert(!CanEmplace<mutexp::Mutex<Pinned>, const char *>,
+static_assert(CanEmplace<mutexp::Mutex<Pinned>::MutexGuard, int, const char *>);
+static_assert(!CanEmplace<mutexp::Mutex<Pinned>::MutexGuard, const char *>,
               "wrong argument types must be rejected");
 // Constructing the std::string argument of a by-value parameter could throw
 // too, so a pinned type taking one can't be emplaced either.
@@ -322,7 +322,7 @@ TEST(MutexEmplaceTest, GuardsPinnedType) {
     EXPECT_EQ(guard.get().name, "one");
   }
 
-  guarded.emplace(2, "two");
+  guarded.lock().emplace(2, "two");
   auto guard = guarded.lock();
   EXPECT_EQ(guard.get().value, 2);
   EXPECT_EQ(guard.get().name, "two");
@@ -346,7 +346,7 @@ TEST(MutexEmplaceTest, GuardEmplaceReplacesValueInPlace) {
 
 TEST(MutexEmplaceTest, MutexEmplaceUnlocksAfterwards) {
   mutexp::Mutex<std::string> guarded{std::in_place, "old"};
-  guarded.emplace(2u, 'n');
+  guarded.lock().emplace(2u, 'n');
   // Would deadlock if emplace() kept the lock.
   EXPECT_EQ(guarded.lock().get(), "nn");
 }
@@ -354,10 +354,10 @@ TEST(MutexEmplaceTest, MutexEmplaceUnlocksAfterwards) {
 TEST(MutexEmplaceTest, ThrowingConstructorLeavesOldValueIntact) {
   mutexp::Mutex<MayThrow> guarded{std::in_place, 1};
 
-  EXPECT_THROW(guarded.emplace(-1), std::invalid_argument);
+  EXPECT_THROW(guarded.lock().emplace(-1), std::invalid_argument);
   EXPECT_EQ(guarded.lock().get().value, 1);
 
-  guarded.emplace(2);
+  guarded.lock().emplace(2);
   EXPECT_EQ(guarded.lock().get().value, 2);
 }
 
@@ -391,7 +391,7 @@ TEST(MutexEmplaceTest, ConcurrentEmplaceIsAtomic) {
       threads.emplace_back([&, w] {
         const char c = static_cast<char>('b' + w);
         for (int i = 0; i < num_writes; ++i) {
-          guarded.emplace(length, c);
+          guarded.lock().emplace(length, c);
         }
         --writers_left;
       });

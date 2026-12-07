@@ -1,3 +1,5 @@
+// a Rust like Mutex that directly guard and wraps a T
+
 #pragma once
 
 #include <concepts>
@@ -83,15 +85,6 @@ public:
 
   [[nodiscard]] constexpr MutexGuard lock() {
     return MutexGuard{m_mutex, m_owned};
-  }
-
-  // Locks, replaces the value as MutexGuard::emplace does, and unlocks.
-  // Deadlocks if this thread already holds a guard: in that case call
-  // emplace() on the guard instead.
-  template <typename... Args>
-    requires emplaceable_from<T, Args...>
-  void emplace(Args &&...args) {
-    lock().emplace(std::forward<Args>(args)...);
   }
 };
 
