@@ -1,13 +1,6 @@
 # mutexp
 
-C++23 project built with CMake, using {fmt}, tested with GoogleTest.
-
-## Layout
-
-```
-src/              all headers and sources; main.cpp -> `mutexp_app`, the rest -> `mutexp` library
-tests/            GoogleTest tests: any `*_test.cpp` is picked up automatically
-```
+Mutex<T> akin to rust's Mutex.
 
 ## Build & test
 
@@ -24,3 +17,14 @@ it points at the most recently configured preset.
 Other presets: `release`, `asan` (AddressSanitizer + UBSan), `tsan` (ThreadSanitizer).
 
 
+## Usage 
+
+```cpp
+mutexp::Mutex<std::unordered_map<std::string, int>> guarded;
+{
+  auto guard = guarded.lock(); // MutexGuard takes the lock
+  auto &map = guard.get();
+  map["a"] = 1;
+  map["b"] = 2;
+} // MutexGuard goes out of scope and releases the lock
+```
